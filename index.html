@@ -1,0 +1,990 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>RAMAYANA: Paths to Lanka</title>
+<meta name="description" content="An 8-bit platformer. Play as Ram, Sita, Hanuman or Raavan — every path leads to the final battle.">
+<style>
+  :root{ --gold:#f2c14e; --dark:#0d0a14; }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{margin:0;height:100%;background:var(--dark);overflow:hidden;font-family:monospace;}
+  #wrap{position:fixed;inset:0;display:grid;place-items:center;}
+  canvas{image-rendering:pixelated;image-rendering:crisp-edges;background:#000;
+         max-width:100vw;max-height:100vh;touch-action:none;}
+  /* ---- touch controls ---- */
+  .tc{position:fixed;bottom:2.5vh;z-index:50;display:none;user-select:none;}
+  body.touch .tc{display:flex;}
+  #tc-left{left:2.5vw;gap:2vw;align-items:flex-end;}
+  #tc-right{right:2.5vw;gap:2vw;align-items:flex-end;}
+  .tbtn{width:13vw;height:13vw;max-width:74px;max-height:74px;border-radius:18%;
+        background:rgba(255,255,255,.12);border:2px solid rgba(255,255,255,.35);
+        color:#fff;font-size:5vw;font-weight:bold;display:grid;place-items:center;
+        font-family:monospace;}
+  .tbtn:active,.tbtn.on{background:rgba(242,193,78,.55);border-color:var(--gold);}
+  .tbtn.small{width:10vw;height:10vw;font-size:3.6vw;}
+  #tc-right{flex-wrap:wrap;width:30vw;max-width:170px;justify-content:flex-end;}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="cv" width="960" height="540"></canvas></div>
+
+<div class="tc" id="tc-left">
+  <div class="tbtn" data-k="ArrowLeft">◀</div>
+  <div class="tbtn" data-k="ArrowUp">▲</div>
+  <div class="tbtn" data-k="ArrowRight">▶</div>
+</div>
+<div class="tc" id="tc-right">
+  <div class="tbtn small" data-k="KeyW">W</div>
+  <div class="tbtn small" data-k="KeyD">D</div>
+  <div class="tbtn" data-k="KeyA">A</div>
+  <div class="tbtn" data-k="KeyS">S</div>
+</div>
+
+<script>
+"use strict";
+/* =========================================================
+   RAMAYANA: PATHS TO LANKA — an 8-bit platformer
+   Arrows: move/jump/crouch · A attack · S special · D dash
+   Every path converges: the story always ends with Ram.
+   ========================================================= */
+
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const W = 960, H = 540, TILE = 32;
+ctx.imageSmoothingEnabled = false;
+
+/* ---------------- Input ---------------- */
+const keys = {}, prevKeys = {};
+const KEYMAP = ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','KeyA','KeyS','KeyD','KeyW','Enter','KeyM'];
+addEventListener('keydown', e => {
+  if (KEYMAP.includes(e.code)) { e.preventDefault(); keys[e.code] = true; unlockAudio(); }
+});
+addEventListener('keyup', e => { if (KEYMAP.includes(e.code)) keys[e.code] = false; });
+function pressed(k){ return keys[k] && !prevKeys[k]; }
+function anyAction(){ return pressed('KeyA') || pressed('Enter') || pointer.tapped; }
+
+/* touch */
+if ('ontouchstart' in window || navigator.maxTouchPoints > 0) document.body.classList.add('touch');
+document.querySelectorAll('.tbtn').forEach(b => {
+  const k = b.dataset.k;
+  const on  = e => { e.preventDefault(); keys[k] = true; b.classList.add('on'); unlockAudio(); };
+  const off = e => { e.preventDefault(); keys[k] = false; b.classList.remove('on'); };
+  b.addEventListener('pointerdown', on);
+  b.addEventListener('pointerup', off);
+  b.addEventListener('pointercancel', off);
+  b.addEventListener('pointerleave', off);
+});
+
+/* pointer taps on canvas (menus) */
+const pointer = { x:0, y:0, tapped:false };
+cv.addEventListener('pointerdown', e => {
+  const r = cv.getBoundingClientRect();
+  pointer.x = (e.clientX - r.left) * (W / r.width);
+  pointer.y = (e.clientY - r.top) * (H / r.height);
+  pointer.tapped = true;
+  unlockAudio();
+});
+
+/* ---------------- Audio (chiptune) ---------------- */
+let AC = null, muted = false;
+function unlockAudio(){
+  if (!AC){ try{ AC = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} }
+  if (AC && AC.state === 'suspended') AC.resume();
+}
+function beep(freq, dur, type='square', vol=.12, slide=0){
+  if (!AC || muted) return;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.value = freq;
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30,freq+slide), AC.currentTime+dur);
+  g.gain.setValueAtTime(vol, AC.currentTime);
+  g.gain.exponentialRampToValueAtTime(.001, AC.currentTime+dur);
+  o.connect(g); g.connect(AC.destination);
+  o.start(); o.stop(AC.currentTime+dur);
+}
+const SFX = {
+  jump(){ beep(280,.18,'square',.10, 300); },
+  dash(){ beep(600,.10,'sawtooth',.08, 200); },
+  shoot(){ beep(760,.08,'square',.09,-200); },
+  slash(){ beep(220,.09,'sawtooth',.10, 120); },
+  special(){ beep(300,.3,'triangle',.14, 700); },
+  hit(){ beep(140,.2,'sawtooth',.14,-60); },
+  poof(){ beep(500,.12,'triangle',.10,-350); },
+  collect(){ beep(900,.07,'triangle',.10); setTimeout(()=>beep(1250,.09,'triangle',.10),70); },
+  heart(){ beep(660,.1,'triangle',.1); setTimeout(()=>beep(880,.12,'triangle',.1),90); },
+  check(){ beep(523,.1,'square',.09); setTimeout(()=>beep(784,.14,'square',.09),100); },
+  freeze(){ beep(1200,.25,'triangle',.1,-800); },
+  win(){ [523,659,784,1047].forEach((f,i)=>setTimeout(()=>beep(f,.22,'square',.12), i*140)); },
+  over(){ [392,311,262,196].forEach((f,i)=>setTimeout(()=>beep(f,.25,'triangle',.12), i*170)); },
+  boss(){ beep(90,.5,'sawtooth',.16, 40); }
+};
+
+/* ---------------- Pixel sprites ---------------- */
+function makeFrames(rows){          // returns [stand, walk]
+  const walk = rows.slice(0, rows.length-3).concat([
+    rows[rows.length-3].replace(/(..)(..)(....)(..)(..)/, '$1$2$3$4$5'), // keep
+  ]);
+  return rows;
+}
+/* 12-wide sprite maps. '.'=transparent */
+const BODY = (hair,skin,eye,attire,foot,extraTop,extraSide) => {
+  const r = [
+    extraTop        || "............",
+    "...."+hair+hair+hair+hair+"....",
+    "..."+hair+skin+skin+skin+skin+hair+"...",
+    "..."+hair+skin+eye+skin+eye+skin+"...",
+    "...."+skin+skin+skin+skin+"....",
+    ".."+attire+attire+attire+attire+attire+attire+attire+attire+"..",
+    "."+skin+attire+attire+attire+attire+attire+attire+attire+attire+skin+".",
+    "."+skin+attire+attire+attire+attire+attire+attire+attire+attire+skin+".",
+    ".."+attire+attire+attire+attire+attire+attire+attire+attire+"..",
+    "..."+attire+attire+".."+attire+attire+"...",
+    "..."+attire+attire+".."+attire+attire+"...",
+    "..."+foot+foot+".."+foot+foot+"..."
+  ];
+  if (extraSide) r.forEach((row,i)=>{ if(i>=5&&i<=8) r[i] = row.slice(0,11)+extraSide; });
+  return r;
+};
+const SPRITES = {
+  ram:    { pal:{H:'#14142a',S:'#5f8fe6',E:'#fff',A:'#f2c14e',F:'#8a5a2b',T:'#c0392b'},
+            rows: BODY('H','S','E','A','F', ".....T......") },
+  sita:   { pal:{H:'#1a1026',S:'#e8b98a',E:'#241a10',A:'#d94f4f',F:'#f2c14e',T:'#f2c14e'},
+            rows: BODY('H','S','E','A','F', "....T..T....") },
+  hanuman:{ pal:{H:'#d97a1f',S:'#f0c896',E:'#241a10',A:'#d97a1f',F:'#b45f12',T:'#d97a1f'},
+            rows: BODY('H','S','E','A','F', "............", 'T') },
+  raavan: { pal:{H:'#14142a',S:'#caa06a',E:'#e8e8e8',A:'#3d2a5e',F:'#1a1a1a',C:'#f2c14e'},
+            rows: BODY('H','S','E','A','F', "..C.C.C.C...") },
+  rakshasa:{pal:{H:'#0e2e12',S:'#3d8c40',E:'#ffd23e',A:'#245c28',F:'#12300f',C:'#e8e8e8'},
+            rows: BODY('H','S','E','A','F', "..C......C..") },
+  vanara: { pal:{H:'#6b4a26',S:'#c99b62',E:'#241a10',A:'#6b4a26',F:'#4d3016',T:'#6b4a26'},
+            rows: BODY('H','S','E','A','F', "............", 'T') }
+};
+function drawSprite(key, x, y, scale, flip, walkFrame){
+  const s = SPRITES[key]; if(!s) return;
+  const rows = s.rows, pal = s.pal;
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(y));
+  if (flip){ ctx.scale(-1,1); ctx.translate(-12*scale,0); }
+  for (let r=0; r<rows.length; r++){
+    let row = rows[r];
+    if (walkFrame && r >= rows.length-3){       // simple leg swap
+      row = row.split('').reverse().join('');
+    }
+    for (let c=0; c<row.length; c++){
+      const ch = row[c];
+      if (ch === '.' || ch === ' ') continue;
+      ctx.fillStyle = pal[ch] || '#fff';
+      ctx.fillRect(c*scale, r*scale, scale, scale);
+    }
+  }
+  ctx.restore();
+}
+function drawDeer(x,y,t){
+  ctx.save(); ctx.translate(x, y + Math.sin(t*6)*3);
+  ctx.fillStyle = '#f2c14e';
+  ctx.fillRect(4,10,22,10); ctx.fillRect(22,2,8,10);
+  ctx.fillRect(6,20,4,8); ctx.fillRect(20,20,4,8);
+  ctx.fillStyle = '#b8860b';
+  ctx.fillRect(26,-4,2,7); ctx.fillRect(30,-4,2,7);
+  ctx.fillStyle = '#241a10'; ctx.fillRect(27,5,2,2);
+  ctx.restore();
+}
+
+/* ---------------- Themes ---------------- */
+const THEMES = {
+  panchavati:{ sky:['#ffe9b0','#8fd07a'], far:'#3f7d4c', near:'#2c5e37',
+               ground:'#5a3d1e', grass:'#3f9948', plat:'#7a5a30', label:'Panchavati Forest' },
+  vatika:    { sky:['#141433','#33305e'], far:'#241f47', near:'#3c2f63',
+               ground:'#2e2547', grass:'#7a5a9e', plat:'#584579', label:'Ashok Vatika', night:true },
+  ocean:     { sky:['#aee3ff','#3f9fd6'], far:'#2a7fb8', near:'#1f628f',
+               ground:'#8a6a3e', grass:'#c9a35e', plat:'#8a6a3e', label:'The Great Ocean', water:true },
+  lankaburn: { sky:['#2a0d0d','#7a2410'], far:'#4d160e', near:'#301008',
+               ground:'#3d2020', grass:'#d9541f', plat:'#5e3030', label:'Lanka Burns', ember:true },
+  lankagold: { sky:['#f2c14e','#a8632a'], far:'#7a4a1f', near:'#5e3617',
+               ground:'#4d3016', grass:'#f2c14e', plat:'#8a6a3e', label:'Golden Lanka' },
+  battlefield:{sky:['#e07a3f','#5e2626'], far:'#47201f', near:'#301414',
+               ground:'#3d2424', grass:'#8a5a3e', plat:'#5e3a3a', label:'The Field of Dharma' }
+};
+function drawBG(theme, camX, t){
+  const th = THEMES[theme];
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0, th.sky[0]); g.addColorStop(1, th.sky[1]);
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  // sun / moon
+  ctx.fillStyle = th.night ? '#f5f0d8' : 'rgba(255,240,180,.9)';
+  ctx.beginPath(); ctx.arc(W-140, 90, th.night?34:44, 0, 7); ctx.fill();
+  if (th.night){ ctx.fillStyle = th.sky[0]; ctx.beginPath(); ctx.arc(W-152,82,30,0,7); ctx.fill(); }
+  // far parallax silhouettes
+  ctx.fillStyle = th.far;
+  for (let i=-1;i<8;i++){
+    const x = ((i*260 - camX*0.25) % (260*8) + 260*8) % (260*8) - 260;
+    if (theme==='ocean'){ // clouds
+      ctx.fillRect(x, 140+((i*37)%50), 120, 16); ctx.fillRect(x+24, 128+((i*37)%50), 70, 16);
+    } else if (theme.includes('lanka')||theme==='battlefield'){ // towers
+      ctx.fillRect(x, 210, 90, 250); ctx.fillRect(x+25, 170, 40, 60);
+      ctx.beginPath(); ctx.moveTo(x+45,130); ctx.lineTo(x+15,180); ctx.lineTo(x+75,180); ctx.fill();
+    } else { // trees
+      ctx.fillRect(x+40, 250, 16, 130);
+      ctx.beginPath(); ctx.arc(x+48, 230, 52, 0, 7); ctx.fill();
+    }
+  }
+  // near parallax
+  ctx.fillStyle = th.near;
+  for (let i=-1;i<10;i++){
+    const x = ((i*200 - camX*0.5) % (200*10) + 200*10) % (200*10) - 200;
+    if (theme==='ocean'){
+      ctx.beginPath(); ctx.arc(x+60, 470+Math.sin(t*2+i)*4, 60, Math.PI, 0); ctx.fill();
+    } else if (theme.includes('lanka')||theme==='battlefield'){
+      ctx.fillRect(x, 300, 60, 200);
+    } else {
+      ctx.fillRect(x+20, 320, 12, 100);
+      ctx.beginPath(); ctx.arc(x+26, 306, 36, 0, 7); ctx.fill();
+      if (theme==='vatika'){ ctx.fillStyle='#d96a9e';
+        ctx.fillRect(x+10,290,8,8); ctx.fillRect(x+36,300,8,8); ctx.fillStyle=th.near; }
+    }
+  }
+  if (th.ember){
+    ctx.fillStyle = 'rgba(255,160,60,.8)';
+    for (let i=0;i<20;i++){
+      const ex = (i*173 + t*40) % W, ey = H - ((t*60 + i*97) % H);
+      ctx.fillRect(ex, ey, 3, 3);
+    }
+  }
+}
+
+/* ---------------- Levels ---------------- */
+/* tiles: #=ground ==platform ^=hazard o=diya H=heart E=rakshasa F=flyer
+   V=vanara B=bush(hide) C=checkpoint G=goal W=water D=deer R=boss */
+const pad = s => s;
+const LEVELS = {
+ram1: { theme:'panchavati', title:'Chapter 1 — The Golden Deer', map:[
+"                                                                                                    ",
+"                                                                                                    ",
+"                 o                          o o o                       F                           ",
+"                ===                        =======                                        o         ",
+"        o                 o          E                    o   o              ====        ===        ",
+"       ===       E       ===       =====        ====    === ===     E                                ",
+"  P                                                                =====          E        H   D  G ",
+"#####  ####==####################   ####  ###########  ####################  ###################### ",
+"#####  ####  ####################   ####  ###########  ####################  ###################### ",
+"#####^^####  ####################^^^####^^###########^^####################^^###################### ",
+"####################################################################################################",
+"####################################################################################################"]},
+ram2: { theme:'panchavati', title:'Chapter 2 — Journey South', map:[
+"                                                                                                    ",
+"              F                    o                  F                o o                          ",
+"                       o          ===                        o       =====          F              ",
+"          o          =====                 o   E            ===                              o     ",
+"         ===                    E        ========                          E        C       ===    ",
+"  P               E            ====                     ====       ==========                    G ",
+"#######   ####  ######   ####          ####   #####          ####            ####   ############## ",
+"#######   ####  ######   ####          ####   #####          ####            ####   ############## ",
+"#######^^^####^^######^^^####^^^^^^^^^^####^^^#####^^^^^^^^^^####^^^^^^^^^^^^####^^^############## ",
+"####################################################################################################",
+"####################################################################################################"]},
+sita1:{ theme:'panchavati', title:'Chapter 1 — Shadows of Panchavati', stealth:true, map:[
+"                                                                                                    ",
+"                                                                                                    ",
+"                                o                                o                                  ",
+"                    B          ===         B                    ===        B                        ",
+"        o                            E              E                                E              ",
+"  P    ===      B        E                     B           B          E        B            H    G  ",
+"####################################################################################################",
+"####################################################################################################",
+"####################################################################################################",
+"####################################################################################################",
+"####################################################################################################"]},
+sita2:{ theme:'vatika', title:'Chapter 2 — Ashok Vatika', map:[
+"                                                                                                    ",
+"               F                     o                     F                 o                      ",
+"                          o         ===          o                  o      =====        F           ",
+"           o             ===                    ===       E        ===                              ",
+"          ===                     E                     =====                     E         H       ",
+"  P                 E            ====        E                          C       =====             G ",
+"########  ######  ########  ####      ######   ########   ##########      ####       ############# ",
+"########  ######  ########  ####      ######   ########   ##########      ####       ############# ",
+"########^^######^^########^^####^^^^^^######^^^########^^^##########^^^^^^####^^^^^^^############# ",
+"####################################################################################################",
+"####################################################################################################"]},
+han1:{ theme:'ocean', title:'Chapter 1 — Leap of Faith', map:[
+"                                                                                                    ",
+"                                                                                                    ",
+"                     o                o  F              o                  F            o           ",
+"        o           ===      o      ===              ======        o                  ===          ",
+"  P    ===                  ===              ===                  ===        ===              H  G  ",
+" ====        ====                 F                                                 ====      ==== ",
+"                                                                                                    ",
+"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"]},
+han2:{ theme:'lankaburn', title:'Chapter 2 — Lanka Burns', map:[
+"                                                                                                    ",
+"             o                        o                      o o                                    ",
+"            ===        F            ===          F         =====             F                     ",
+"                                              o                                        o           ",
+"       o           E             o           ===       E              E       C       ===          ",
+"  P   ===        ======         ===                   =====        ======                    H   G ",
+"######     ####          ####        #####     ####          ####          ####    ############### ",
+"######     ####          ####        #####     ####          ####          ####    ############### ",
+"######^^^^^####^^^^^^^^^^####^^^^^^^^#####^^^^^####^^^^^^^^^^####^^^^^^^^^^####^^^^############### ",
+"####################################################################################################",
+"####################################################################################################"]},
+rav1:{ theme:'lankagold', title:'Chapter 1 — Gates of Lanka', map:[
+"                                                                                                    ",
+"                                                                                                    ",
+"                  o                      o                        o                                 ",
+"                 ===          V         ===          V           ===          V                     ",
+"        o                  =====                   =====                    =====        o          ",
+"  P    ===      V                   V                        V                      V        H   G  ",
+"####################################################################################################",
+"####################################################################################################",
+"####################################################################################################",
+"####################################################################################################",
+"####################################################################################################"]},
+rav2:{ theme:'lankagold', title:'Chapter 2 — The Palace Siege', map:[
+"                                                                                                    ",
+"              V                     o                    V                 o                        ",
+"                         o         ===         o                  o     =====         V            ",
+"          o             ===                   ===       V        ===                               ",
+"         ===                     V                    =====                      V          H      ",
+"  P                V            ====        V                          C       =====              G ",
+"########  ######  ########  ####      ######   ########   ##########      ####       ############# ",
+"########  ######  ########  ####      ######   ########   ##########      ####       ############# ",
+"########^^######^^########^^####^^^^^^######^^^########^^^##########^^^^^^####^^^^^^^############# ",
+"####################################################################################################",
+"####################################################################################################"]},
+finale:{ theme:'battlefield', title:'Final Chapter — Ram vs. Raavan', boss:true, map:[
+"                                          ",
+"                                          ",
+"                                          ",
+"         o                    o           ",
+"        ===       ====       ===          ",
+"                                          ",
+"  P                 R               H  G  ",
+"##########################################",
+"##########################################",
+"##########################################",
+"##########################################"]}
+};
+
+/* ---------------- Story scripts ---------------- */
+const CHARS = {
+  ram:    {name:'RAM',    color:'#5f8fe6', tagline:'The prince of Ayodhya · Bow & divine arrow'},
+  sita:   {name:'SITA',   color:'#d94f4f', tagline:'Daughter of the Earth · Radiance & resolve'},
+  hanuman:{name:'HANUMAN',color:'#d97a1f', tagline:'Son of the Wind · Gada & the mighty leap'},
+  raavan: {name:'RAAVAN', color:'#8a5ac2', tagline:'King of Lanka · Ten heads, one fate'}
+};
+const SCRIPTS = {
+ram: [
+ {story:['PANCHAVATI. A golden deer dances at the edge of the hermitage.','Sita\'s eyes shine. "Bring it to me," she smiles.','Ram lifts his bow. Something about this deer is... wrong.'], char:'ram'},
+ {level:'ram1'},
+ {story:['The deer was Maricha — a demon\'s trick.','The hermitage is empty. Sita is gone, carried south by Raavan.','Ram turns toward the horizon. Lanka awaits.'], char:'ram'},
+ {level:'ram2'},
+ {story:['With Hanuman\'s word and the vanara army at his back,','Ram stands before the gates of Lanka.','Ahead: the ten-headed king. Behind: everything he loves.'], char:'ram'},
+ {level:'finale', char:'ram'},
+ {ending:true}
+],
+sita: [
+ {story:['PANCHAVATI. The golden deer has drawn Ram away.','A wandering sage begs at the door — but his shadow has ten heads.','Sita must stay unseen. Hide in the groves. Survive.'], char:'sita'},
+ {level:'sita1'},
+ {story:['Carried across the sea to Ashok Vatika, Raavan\'s garden prison.','But Sita is the daughter of the Earth itself.','Her patience burns brighter than any flame. She will not yield.'], char:'sita'},
+ {level:'sita2'},
+ {story:['A small monkey drops from the trees — Hanuman!','He gives her Ram\'s ring. "He is coming," he says.','Far away, Ram reaches the gates of Lanka. The story is his now.'], char:'ram'},
+ {level:'finale', char:'ram'},
+ {ending:true}
+],
+hanuman: [
+ {story:['The ocean stretches a hundred yojanas to Lanka.','The vanaras despair — who could ever cross it?','Hanuman remembers who he is. The Son of the Wind crouches... and LEAPS.'], char:'hanuman'},
+ {level:'han1'},
+ {story:['Lanka found. Sita found. Ram\'s ring delivered.','But Hanuman is captured — his tail set alight.','Very well. If Lanka wants fire, Lanka shall have it.'], char:'hanuman'},
+ {level:'han2'},
+ {story:['Hanuman returns across the sea: "I have seen her. She lives."','Ram\'s army builds a bridge of floating stones.','Now Ram himself walks to the gates. The ending belongs to him.'], char:'ram'},
+ {level:'finale', char:'ram'},
+ {ending:true}
+],
+raavan: [
+ {story:['LANKA, city of gold. King Raavan has taken what he desired.','But an army of monkeys and bears crosses the sea on a bridge of stone.','Absurd. Let them come. Defend the gates.'], char:'raavan'},
+ {level:'rav1'},
+ {story:['The outer walls have fallen. Kumbhakarna sleeps. The generals are gone.','In the palace, Raavan hears it: a single bowstring, drawn.','Ram has come. And deep down, Raavan always knew he would.'], char:'raavan'},
+ {level:'rav2'},
+ {story:['On the field of Dharma, the two face each other at last.','And here the tale does what it has always done —','it leaves the ten-headed king, and follows Ram to the end.'], char:'ram'},
+ {level:'finale', char:'ram'},
+ {ending:true}
+]};
+
+/* ---------------- Game state ---------------- */
+const G = {
+  mode:'title',            // title, select, story, play, gameover, ending
+  startChar:'ram', playChar:'ram',
+  script:null, step:0, storyLine:0,
+  selIndex:0,
+  diyas:0, t:0
+};
+let level = null;          // active level runtime
+
+function startScript(charKey){
+  G.startChar = charKey; G.playChar = charKey;
+  G.script = SCRIPTS[charKey]; G.step = 0; G.diyas = 0;
+  runStep();
+}
+function runStep(){
+  const s = G.script[G.step];
+  if (!s){ G.mode='title'; return; }
+  if (s.ending){ G.mode='ending'; SFX.win(); return; }
+  if (s.story){ G.mode='story'; G.storyLine=0; if(s.char) G.playChar=s.char; return; }
+  if (s.level){ if(s.char) G.playChar=s.char; loadLevel(s.level); G.mode='play'; return; }
+}
+function nextStep(){ G.step++; runStep(); }
+
+/* ---------------- Level runtime ---------------- */
+function loadLevel(id){
+  const def = LEVELS[id];
+  const rows = def.map;
+  const world = { id, def, rows, w:0, h:rows.length*TILE,
+                  solids:[], hazards:[], water:[], bushes:[],
+                  diyas:[], hearts:[], enemies:[], checkpoint:null,
+                  goal:null, deer:null, boss:null, projectiles:[], particles:[],
+                  camX:0 };
+  let spawn = {x:64,y:64};
+  rows.forEach((row,r)=>{
+    world.w = Math.max(world.w, row.length*TILE);
+    for (let c=0;c<row.length;c++){
+      const ch=row[c], x=c*TILE, y=r*TILE;
+      if (ch==='#'||ch==='=') world.solids.push({x,y,w:TILE,h:TILE,plat:ch==='='});
+      else if (ch==='^') world.hazards.push({x:x+4,y:y+12,w:TILE-8,h:TILE-12});
+      else if (ch==='W') world.water.push({x,y,w:TILE,h:TILE});
+      else if (ch==='B') world.bushes.push({x:x-8,y:y-16,w:TILE+16,h:TILE+16});
+      else if (ch==='o') world.diyas.push({x:x+8,y:y+8,got:false});
+      else if (ch==='H') world.hearts.push({x:x+6,y:y+6,got:false});
+      else if (ch==='C') world.checkpoint={x,y,hit:false};
+      else if (ch==='G') world.goal={x,y:y- TILE*2,w:TILE,h:TILE*3};
+      else if (ch==='D') world.deer={x,y:y-8};
+      else if (ch==='E') world.enemies.push(makeEnemy('rakshasa',x,y));
+      else if (ch==='V') world.enemies.push(makeEnemy('vanara',x,y));
+      else if (ch==='F') world.enemies.push(makeEnemy('flyer',x,y));
+      else if (ch==='R') world.boss = makeBoss(x,y);
+      else if (ch==='P') spawn = {x, y:y-4};
+    }
+  });
+  world.spawn = spawn;
+  level = world;
+  spawnPlayer(spawn.x, spawn.y);
+}
+function makeEnemy(kind,x,y){
+  return { kind, x, y:y+2, w:22, h:28, vx: kind==='flyer'?0:-55, vy:0,
+           hp: 1, baseY:y, t:Math.random()*6, dead:false,
+           frozen:0, facing:-1, alert:false };
+}
+function makeBoss(x,y){
+  return { x, y:y-58, w:44, h:56, vx:70, hp:12, maxhp:12,
+           t:0, shootT:2, hurt:0, dead:false, phase:1 };
+}
+
+/* player */
+let P = null;
+function charStats(k){
+  return {
+    ram:    {sp:220, jump:-590, proj:true,  melee:false},
+    sita:   {sp:245, jump:-590, proj:true,  melee:false},
+    hanuman:{sp:230, jump:-660, proj:false, melee:true },
+    raavan: {sp:200, jump:-570, proj:false, melee:true }
+  }[k];
+}
+function spawnPlayer(x,y){
+  const st = charStats(G.playChar);
+  P = { x, y, w:20, h:30, vx:0, vy:0, onGround:false, facing:1,
+        hearts:3, inv:0, atkCd:0, spCd:0, dashCd:0, dashT:0, meleeT:0,
+        hidden:false, walk:0, dead:false, winT:0, ...st };
+}
+
+/* AABB helpers */
+const hit = (a,b) => a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+
+function moveAndCollide(e, dt){
+  e.vy = Math.min(e.vy + 1900*dt, 900);
+  // horizontal
+  e.x += e.vx*dt;
+  for (const s of level.solids){
+    if (hit(e,s)){
+      if (e.vx>0) e.x = s.x - e.w; else if (e.vx<0) e.x = s.x + s.w;
+    }
+  }
+  // vertical
+  e.y += e.vy*dt;
+  e.onGround = false;
+  for (const s of level.solids){
+    if (hit(e,s)){
+      if (e.vy>0){ e.y = s.y - e.h; e.vy=0; e.onGround=true; }
+      else if (e.vy<0){ e.y = s.y + s.h; e.vy=0; }
+    }
+  }
+}
+
+function damagePlayer(){
+  if (P.inv>0 || P.dead) return;
+  P.hearts--; P.inv=1.2; SFX.hit();
+  P.vy=-340; P.vx = -P.facing*220;
+  if (P.hearts<=0){ P.dead=true; setTimeout(()=>{ G.mode='gameover'; SFX.over(); }, 700); }
+}
+
+function updatePlay(dt){
+  const L = level, def = L.def;
+  if (P.winT>0){ P.winT-=dt; if(P.winT<=0){ SFX.win(); nextStep(); } return; }
+  if (P.dead){ P.y += P.vy*dt; P.vy += 1900*dt; return; }
+
+  /* input */
+  const left = keys['ArrowLeft'], right = keys['ArrowRight'];
+  const wantJump = pressed('ArrowUp') || pressed('KeyW');
+  P.vx = (right?1:0 - (left?1:0)) * P.sp * (P.dashT>0?2.2:1);
+  if (P.dashT>0) P.vx = P.facing * P.sp * 2.4;
+  if (left) P.facing=-1; if (right) P.facing=1;
+  if (wantJump && P.onGround){ P.vy = P.jump; SFX.jump(); }
+  // hanuman glide
+  if (G.playChar==='hanuman' && keys['KeyS'] && P.vy>0){ P.vy = 90; }
+  // dash
+  if (pressed('KeyD') && P.dashCd<=0){ P.dashT=.16; P.dashCd=.8; SFX.dash(); }
+  P.dashCd-=dt; P.dashT-=dt; P.atkCd-=dt; P.spCd-=dt; P.inv-=dt; P.meleeT-=dt;
+
+  /* hide in bush (stealth level) */
+  P.hidden = false;
+  if (def.stealth && keys['ArrowDown']){
+    for (const b of L.bushes) if (hit(P,b)) P.hidden = true;
+  }
+
+  /* attack */
+  if (pressed('KeyA') && P.atkCd<=0 && !(def.stealth)){
+    P.atkCd = .38;
+    if (P.proj){
+      L.projectiles.push({x:P.x+P.w/2, y:P.y+12, vx:P.facing*520, vy:0, w:14, h:4,
+        from:'player', dmg:1, life:.9, kind: G.playChar==='sita'?'orb':'arrow'});
+      SFX.shoot();
+    } else {
+      P.meleeT = .16; SFX.slash();
+    }
+  }
+  /* special */
+  if (pressed('KeyS') && P.spCd<=0){
+    if (G.playChar==='ram'){ P.spCd=3;
+      L.projectiles.push({x:P.x+P.w/2,y:P.y+10,vx:P.facing*640,vy:0,w:20,h:6,from:'player',dmg:3,life:1.4,pierce:true,kind:'divine'});
+      SFX.special();
+    } else if (G.playChar==='sita'){ P.spCd=6;
+      for (const e of L.enemies) if (!e.dead && Math.abs(e.x-P.x)<260) e.frozen = 2.6;
+      if (L.boss && Math.abs(L.boss.x-P.x)<260) L.boss.shootT += 1.5;
+      L.particles.push({x:P.x+10,y:P.y+14,r:6,vr:340,life:.5,kind:'ring'});
+      SFX.freeze();
+    } else if (G.playChar==='raavan'){ P.spCd=5;
+      for (const e of L.enemies) if (!e.dead && Math.abs(e.x+e.w/2-(P.x+P.w/2))<120 && Math.abs(e.y-P.y)<80){ hurtEnemy(e,3); }
+      L.particles.push({x:P.x+10,y:P.y+14,r:8,vr:420,life:.4,kind:'ring'});
+      SFX.special();
+    }
+    // hanuman's S is glide (handled above) — give small hop if grounded
+    if (G.playChar==='hanuman' && P.onGround){ P.vy = P.jump*1.15; P.spCd=1.2; SFX.special(); }
+  }
+
+  moveAndCollide(P, dt);
+  P.walk = Math.abs(P.vx)>10 && P.onGround ? P.walk+dt*8 : 0;
+  P.x = Math.max(0, Math.min(P.x, L.w-P.w));
+  if (P.y > L.h + 200) damagePlayer(), respawn();
+
+  /* hazards & water */
+  for (const hz of L.hazards) if (hit(P,hz)){ damagePlayer(); P.vy=-420; }
+  for (const w of L.water) if (hit(P,w)){ damagePlayer(); respawn(); break; }
+
+  /* pickups */
+  for (const d of L.diyas) if (!d.got && hit(P,{x:d.x,y:d.y,w:16,h:16})){ d.got=true; G.diyas++; SFX.collect(); }
+  for (const h2 of L.hearts) if (!h2.got && hit(P,{x:h2.x,y:h2.y,w:20,h:20})){ h2.got=true; P.hearts=Math.min(3,P.hearts+1); SFX.heart(); }
+  if (L.checkpoint && !L.checkpoint.hit && Math.abs(P.x-L.checkpoint.x)<24){ L.checkpoint.hit=true; SFX.check(); }
+
+  /* goal */
+  if (L.goal && hit(P,L.goal) && !(def.boss && L.boss && !L.boss.dead)){
+    P.winT = .8;
+  }
+
+  /* enemies */
+  for (const e of L.enemies){
+    if (e.dead) continue;
+    e.frozen -= dt; e.t += dt;
+    if (e.kind==='flyer'){
+      if (e.frozen<=0){
+        e.y = e.baseY + Math.sin(e.t*2.2)*46;
+        e.x += Math.sign(P.x-e.x) * 40 * dt;
+      }
+    } else {
+      if (e.frozen<=0){
+        let sp = 55;
+        if (def.stealth && !P.hidden){
+          const dx = P.x - e.x;
+          const sees = Math.abs(dx)<190 && Math.sign(dx)===e.facing && Math.abs(P.y-e.y)<60;
+          if (sees){ e.alert=true; }
+        }
+        if (e.alert && !P.hidden) { sp = 150; e.vx = Math.sign(P.x-e.x)*sp; }
+        else if (e.alert && P.hidden){ e.alert=false; e.vx = Math.sign(e.vx||-1)*55; }
+        e.facing = e.vx<0?-1:1;
+        // edge/wall turn
+        const ahead = {x:e.x + (e.vx>0?e.w+2:-4), y:e.y+e.h+4, w:2, h:2};
+        const wall  = {x:e.x + (e.vx>0?e.w+2:-4), y:e.y+8, w:2, h:2};
+        let groundAhead=false, wallAhead=false;
+        for (const s of level.solids){ if (hit(ahead,s)) groundAhead=true; if (hit(wall,s)) wallAhead=true; }
+        if ((!groundAhead || wallAhead) && !e.alert) e.vx*=-1;
+        e.x += e.vx*dt;
+      }
+    }
+    /* melee hit */
+    if (P.meleeT>0){
+      const mb = {x:P.facing>0?P.x+P.w:P.x-30, y:P.y, w:30, h:P.h};
+      if (hit(mb,e)) hurtEnemy(e,1);
+    }
+    if (!e.dead && hit(P,e) && e.frozen<=0) damagePlayer();
+  }
+  L.enemies = L.enemies.filter(e=>!e.dead || e.pooft>0);
+
+  /* boss */
+  if (L.boss && !L.boss.dead) updateBoss(L.boss, dt);
+
+  /* projectiles */
+  for (const pr of L.projectiles){
+    pr.x += pr.vx*dt; pr.y += pr.vy*dt; pr.life -= dt;
+    if (pr.from==='player'){
+      for (const e of L.enemies){
+        if (!e.dead && hit(pr,e)){ hurtEnemy(e,pr.dmg); if(!pr.pierce) pr.life=0; }
+      }
+      if (L.boss && !L.boss.dead && hit(pr,L.boss)){
+        L.boss.hp -= pr.dmg; L.boss.hurt = .2; SFX.hit(); if(!pr.pierce) pr.life=0;
+        if (L.boss.hp<=0){ L.boss.dead=true; SFX.poof(); burst(L.boss.x+22,L.boss.y+28,'#f2c14e',26); }
+      }
+    } else {
+      if (hit(pr,P)){ damagePlayer(); pr.life=0; }
+    }
+    for (const s of level.solids) if (hit(pr,s) && !pr.pierce) pr.life=0;
+  }
+  L.projectiles = L.projectiles.filter(p=>p.life>0);
+
+  /* particles */
+  for (const pa of L.particles){ pa.life-=dt; if(pa.kind==='ring') pa.r += pa.vr*dt;
+    else { pa.x+=pa.vx*dt; pa.y+=pa.vy*dt; pa.vy+=600*dt; } }
+  L.particles = L.particles.filter(p=>p.life>0);
+
+  /* camera */
+  L.camX = Math.max(0, Math.min(P.x - W/2 + 60, L.w - W));
+}
+function respawn(){
+  if (P.hearts<=0) return;
+  const cp = level.checkpoint && level.checkpoint.hit ? level.checkpoint : level.spawn;
+  P.x = cp.x; P.y = cp.y-8; P.vx=0; P.vy=0; P.inv=1.5;
+}
+function hurtEnemy(e, dmg){
+  e.hp -= dmg;
+  if (e.hp<=0){ e.dead=true; SFX.poof(); burst(e.x+11,e.y+14,'#8fd07a',12); }
+  else SFX.hit();
+}
+function burst(x,y,color,n){
+  for (let i=0;i<n;i++){
+    const a = Math.random()*7, s = 80+Math.random()*160;
+    level.particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-120,life:.5+Math.random()*.3,color,kind:'dot'});
+  }
+}
+function updateBoss(b, dt){
+  b.t += dt; b.hurt -= dt; b.shootT -= dt;
+  b.phase = b.hp>8?1 : b.hp>4?2 : 3;
+  const speed = 60 + b.phase*30;
+  b.x += Math.sign(P.x - b.x) * speed * dt * (Math.sin(b.t*1.3)>0?1:.4);
+  b.x = Math.max(level.camX+40, Math.min(b.x, level.w-100));
+  if (b.shootT<=0){
+    b.shootT = Math.max(.9, 2.4 - b.phase*.4);
+    SFX.boss();
+    const cx=b.x+b.w/2, cy=b.y+18;
+    const n = 1 + b.phase;
+    for (let i=0;i<n;i++){
+      const ang = Math.atan2((P.y+10)-cy, (P.x+10)-cx) + (i-(n-1)/2)*.22;
+      level.projectiles.push({x:cx,y:cy,vx:Math.cos(ang)*300,vy:Math.sin(ang)*300,w:12,h:12,from:'boss',life:2.4,kind:'bolt'});
+    }
+  }
+  if (hit(P,b)) damagePlayer();
+}
+
+/* ---------------- Rendering ---------------- */
+function px(n){ return Math.round(n); }
+function drawPlay(){
+  const L = level, th = THEMES[L.def.theme];
+  drawBG(L.def.theme, L.camX, G.t);
+  ctx.save();
+  ctx.translate(-px(L.camX), H - L.h);
+
+  /* tiles */
+  for (const s of L.solids){
+    if (s.x+TILE < L.camX || s.x > L.camX+W) continue;
+    ctx.fillStyle = s.plat ? th.plat : th.ground;
+    ctx.fillRect(s.x, s.y, TILE, TILE);
+    ctx.fillStyle = th.grass;
+    ctx.fillRect(s.x, s.y, TILE, 6);
+    ctx.fillStyle = 'rgba(0,0,0,.15)';
+    ctx.fillRect(s.x, s.y+TILE-4, TILE, 4);
+  }
+  for (const hz of L.hazards){
+    if (hz.x+TILE < L.camX || hz.x > L.camX+W) continue;
+    ctx.fillStyle = th.ember? '#ff7a2a' : '#c8ccd4';
+    for (let i=0;i<3;i++){
+      ctx.beginPath();
+      ctx.moveTo(hz.x+i*9, hz.y+20); ctx.lineTo(hz.x+i*9+4, hz.y); ctx.lineTo(hz.x+i*9+8, hz.y+20);
+      ctx.fill();
+    }
+  }
+  for (const w of L.water){
+    if (w.x+TILE < L.camX || w.x > L.camX+W) continue;
+    ctx.fillStyle = '#2a7fb8'; ctx.fillRect(w.x,w.y,TILE,TILE);
+    ctx.fillStyle = 'rgba(255,255,255,.5)';
+    ctx.fillRect(w.x + (G.t*40)%TILE, w.y+3, 8, 3);
+  }
+  for (const b of L.bushes){
+    ctx.fillStyle = '#2f7a38';
+    ctx.beginPath(); ctx.arc(b.x+b.w/2, b.y+b.h-10, b.w/2, Math.PI, 0); ctx.fill();
+    ctx.fillStyle = '#3f9948';
+    ctx.beginPath(); ctx.arc(b.x+b.w/2-8, b.y+b.h-14, b.w/3, Math.PI, 0); ctx.fill();
+  }
+  /* pickups */
+  for (const d of L.diyas){
+    if (d.got) continue;
+    ctx.fillStyle='#8a5a2b'; ctx.fillRect(d.x, d.y+10, 16, 6);
+    ctx.fillStyle='#ffdd55'; ctx.fillRect(d.x+6, d.y+2+Math.sin(G.t*8+d.x)*1.5, 4, 8);
+  }
+  for (const h2 of L.hearts){
+    if (h2.got) continue;
+    ctx.fillStyle='#e05555';
+    ctx.fillRect(h2.x, h2.y+4, 8, 8); ctx.fillRect(h2.x+10, h2.y+4, 8, 8);
+    ctx.fillRect(h2.x+2, h2.y+10, 14, 8); ctx.fillRect(h2.x+6, h2.y+16, 6, 4);
+  }
+  if (L.checkpoint){
+    const c = L.checkpoint;
+    ctx.fillStyle='#7a5a30'; ctx.fillRect(c.x+14, c.y-40, 4, 72);
+    ctx.fillStyle = c.hit? '#f2c14e' : '#888';
+    ctx.fillRect(c.x+18, c.y-40, 22, 14);
+  }
+  if (L.goal){
+    const g2 = L.goal;
+    ctx.fillStyle='#7a5a30';
+    ctx.fillRect(g2.x-6, g2.y, 10, g2.h); ctx.fillRect(g2.x+g2.w-4, g2.y, 10, g2.h);
+    ctx.fillRect(g2.x-10, g2.y-10, g2.w+20, 12);
+    ctx.fillStyle='#f2c14e'; ctx.fillRect(g2.x-10, g2.y-14, g2.w+20, 5);
+  }
+  if (L.deer) drawDeer(L.deer.x, L.deer.y, G.t);
+
+  /* enemies */
+  for (const e of L.enemies){
+    if (e.dead) continue;
+    const key = e.kind==='vanara' ? 'vanara' : 'rakshasa';
+    if (e.frozen>0){ ctx.globalAlpha=.6; }
+    drawSprite(key, e.x-1, e.y-2, 2, e.facing<0, Math.sin(e.t*10)>0);
+    if (e.frozen>0){
+      ctx.globalAlpha=1; ctx.strokeStyle='#9fd7ff'; ctx.lineWidth=2;
+      ctx.strokeRect(e.x-3, e.y-4, e.w+6, e.h+6);
+    }
+    ctx.globalAlpha=1;
+  }
+  /* boss */
+  if (L.boss && !L.boss.dead){
+    const b = L.boss;
+    if (b.hurt>0) ctx.globalAlpha = .55;
+    drawSprite('raavan', b.x, b.y-4, 4, P.x < b.x, Math.sin(b.t*6)>0);
+    ctx.globalAlpha = 1;
+  }
+  /* projectiles */
+  for (const pr of L.projectiles){
+    if (pr.kind==='arrow'){ ctx.fillStyle='#e8e0c8'; ctx.fillRect(pr.x,pr.y,14,3);
+      ctx.fillStyle='#c0392b'; ctx.fillRect(pr.vx>0?pr.x+12:pr.x, pr.y-1, 4, 5); }
+    else if (pr.kind==='divine'){ ctx.fillStyle='#fff'; ctx.fillRect(pr.x,pr.y,20,5);
+      ctx.fillStyle='#f2c14e'; ctx.fillRect(pr.x+2,pr.y-2,16,9); }
+    else if (pr.kind==='orb'){ ctx.fillStyle='#ffd23e'; ctx.beginPath(); ctx.arc(pr.x+6,pr.y+3,7,0,7); ctx.fill();
+      ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(pr.x+6,pr.y+3,3,0,7); ctx.fill(); }
+    else { ctx.fillStyle='#b06ae0'; ctx.beginPath(); ctx.arc(pr.x+6,pr.y+6,7,0,7); ctx.fill(); }
+  }
+  /* particles */
+  for (const pa of L.particles){
+    if (pa.kind==='ring'){ ctx.strokeStyle='rgba(255,235,150,'+Math.max(0,pa.life*2)+')';
+      ctx.lineWidth=3; ctx.beginPath(); ctx.arc(pa.x,pa.y,pa.r,0,7); ctx.stroke(); }
+    else { ctx.fillStyle = pa.color||'#fff'; ctx.globalAlpha=Math.max(0,pa.life*2);
+      ctx.fillRect(pa.x,pa.y,4,4); ctx.globalAlpha=1; }
+  }
+
+  /* player */
+  if (!P.dead || Math.sin(G.t*30)>0){
+    if (P.inv>0 && Math.sin(G.t*25)>0){ /* blink */ }
+    else {
+      if (P.hidden) ctx.globalAlpha = .45;
+      drawSprite(G.playChar, P.x-2, P.y-2, 2, P.facing<0, Math.sin(P.walk*3)>0 && Math.abs(P.vx)>10);
+      ctx.globalAlpha = 1;
+      if (P.meleeT>0){
+        ctx.fillStyle='rgba(255,255,255,.75)';
+        const mx = P.facing>0? P.x+P.w : P.x-28;
+        ctx.fillRect(mx, P.y+4, 28, 6); ctx.fillRect(mx+6, P.y+14, 20, 5);
+      }
+    }
+  }
+  ctx.restore();
+
+  /* HUD */
+  ctx.fillStyle='rgba(0,0,0,.45)'; ctx.fillRect(0,0,W,46);
+  for (let i=0;i<3;i++){
+    ctx.fillStyle = i < P.hearts ? '#e05555' : 'rgba(255,255,255,.2)';
+    ctx.fillRect(16+i*26, 14, 9, 9); ctx.fillRect(27+i*26, 14, 9, 9);
+    ctx.fillRect(18+i*26, 21, 16, 9); ctx.fillRect(23+i*26, 28, 6, 4);
+  }
+  ctx.fillStyle='#ffdd55'; ctx.fillRect(118, 16, 6, 12);
+  ctx.fillStyle='#fff'; ctx.font='bold 16px monospace';
+  ctx.textAlign='left'; ctx.fillText('×'+G.diyas, 132, 30);
+  // special cooldown
+  ctx.fillStyle='rgba(255,255,255,.25)'; ctx.fillRect(200,18,90,10);
+  ctx.fillStyle='#8fd07a';
+  const cd = Math.max(0, 1 - Math.max(0,P.spCd)/ (G.playChar==='sita'?6:G.playChar==='raavan'?5:3));
+  ctx.fillRect(200,18,90*cd,10);
+  ctx.fillStyle='#fff'; ctx.font='10px monospace'; ctx.fillText('S·SPECIAL', 200, 14);
+  ctx.textAlign='center'; ctx.font='bold 14px monospace';
+  ctx.fillText(level.def.title + '  ·  ' + THEMES[level.def.theme].label, W/2, 30);
+  ctx.textAlign='right'; ctx.font='bold 13px monospace';
+  ctx.fillText(CHARS[G.playChar].name + (muted?'  🔇':''), W-16, 30);
+  if (level.def.boss && level.boss){
+    ctx.fillStyle='rgba(0,0,0,.45)'; ctx.fillRect(W/2-160, 54, 320, 20);
+    ctx.fillStyle='#8a5ac2';
+    ctx.fillRect(W/2-156, 58, 312*Math.max(0,level.boss.hp/level.boss.maxhp), 12);
+    ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.font='bold 11px monospace';
+    ctx.fillText('RAAVAN', W/2, 68);
+  }
+  if (level.def.stealth){
+    ctx.fillStyle = P.hidden ? '#8fd07a' : '#ffd23e';
+    ctx.textAlign='center'; ctx.font='bold 12px monospace';
+    ctx.fillText(P.hidden ? 'HIDDEN' : 'Hold ▼ in a bush to hide · S to freeze demons', W/2, 62);
+  }
+}
+
+/* ---------------- Screens ---------------- */
+function textBlock(lines, y, size, color, lh){
+  ctx.fillStyle = color; ctx.textAlign='center';
+  ctx.font = 'bold '+size+'px monospace';
+  lines.forEach((l,i)=> ctx.fillText(l, W/2, y+i*(lh||size*1.6)));
+}
+function drawTitle(){
+  drawBG('battlefield', G.t*20, G.t);
+  ctx.fillStyle='rgba(0,0,0,.35)'; ctx.fillRect(0,0,W,H);
+  textBlock(['RAMAYANA'], 190, 64, '#f2c14e');
+  textBlock(['· PATHS TO LANKA ·'], 232, 20, '#fff');
+  drawSprite('ram', W/2-160, 300, 4, false, Math.sin(G.t*6)>0);
+  drawSprite('sita', W/2-70, 300, 4, false, Math.sin(G.t*6+1)>0);
+  drawSprite('hanuman', W/2+20, 300, 4, false, Math.sin(G.t*6+2)>0);
+  drawSprite('raavan', W/2+110, 300, 4, true, Math.sin(G.t*6+3)>0);
+  if (Math.sin(G.t*4)>-.4) textBlock(['PRESS A  ·  or TAP'], 440, 18, '#fff');
+  textBlock(['Arrows move · A attack · S special · D dash · M mute'], 486, 12, 'rgba(255,255,255,.7)');
+  if (anyAction()){ G.mode='select'; SFX.collect(); }
+}
+function drawSelect(){
+  drawBG('vatika', G.t*10, G.t);
+  ctx.fillStyle='rgba(0,0,0,.4)'; ctx.fillRect(0,0,W,H);
+  textBlock(['CHOOSE YOUR PATH'], 70, 30, '#f2c14e');
+  const list = ['ram','sita','hanuman','raavan'];
+  const bw = 200, gap = 26, x0 = (W - (bw*4 + gap*3))/2;
+  list.forEach((k,i)=>{
+    const x = x0 + i*(bw+gap), y = 120, sel = i===G.selIndex;
+    ctx.fillStyle = sel ? 'rgba(242,193,78,.18)' : 'rgba(255,255,255,.07)';
+    ctx.fillRect(x,y,bw,300);
+    ctx.strokeStyle = sel ? '#f2c14e' : 'rgba(255,255,255,.3)';
+    ctx.lineWidth = sel?4:2; ctx.strokeRect(x,y,bw,300);
+    drawSprite(k, x+bw/2-30, y+46, 5, false, sel && Math.sin(G.t*8)>0);
+    ctx.fillStyle = CHARS[k].color; ctx.font='bold 22px monospace'; ctx.textAlign='center';
+    ctx.fillText(CHARS[k].name, x+bw/2, y+220);
+    ctx.fillStyle='#ddd'; ctx.font='11px monospace';
+    const tag = CHARS[k].tagline.split('·');
+    ctx.fillText(tag[0].trim(), x+bw/2, y+248);
+    ctx.fillText((tag[1]||'').trim(), x+bw/2, y+266);
+    // pointer select
+    if (pointer.tapped && pointer.x>x && pointer.x<x+bw && pointer.y>y && pointer.y<y+300){
+      if (G.selIndex===i){ startScript(k); SFX.win(); }
+      else { G.selIndex=i; SFX.collect(); }
+    }
+  });
+  textBlock(['◀ ▶ choose  ·  A confirm'], 486, 16, '#fff');
+  if (pressed('ArrowLeft')){ G.selIndex=(G.selIndex+3)%4; SFX.collect(); }
+  if (pressed('ArrowRight')){ G.selIndex=(G.selIndex+1)%4; SFX.collect(); }
+  if (pressed('KeyA')||pressed('Enter')){ startScript(list[G.selIndex]); SFX.win(); }
+}
+function drawStory(){
+  const s = G.script[G.step];
+  const theme = G.playChar==='sita' ? 'vatika' : G.playChar==='hanuman' ? 'ocean'
+              : G.playChar==='raavan' ? 'lankagold' : 'panchavati';
+  drawBG(theme, G.t*14, G.t);
+  ctx.fillStyle='rgba(0,0,0,.55)'; ctx.fillRect(0,0,W,H);
+  drawSprite(G.playChar, 90, H-220, 6, false, Math.sin(G.t*5)>0);
+  ctx.fillStyle='rgba(0,0,0,.5)'; ctx.fillRect(220, 140, W-300, 230);
+  ctx.strokeStyle='#f2c14e'; ctx.lineWidth=3; ctx.strokeRect(220,140,W-300,230);
+  const shown = s.story.slice(0, G.storyLine+1);
+  ctx.textAlign='left'; ctx.fillStyle='#fff'; ctx.font='16px monospace';
+  shown.forEach((l,i)=>{
+    // wrap long lines
+    const words = l.split(' '); let line='', yy=190+i*54, xx=250; const maxw=W-360;
+    for (const w2 of words){
+      if (ctx.measureText(line+w2).width > maxw){ ctx.fillText(line, xx, yy); yy+=22; line=''; }
+      line += w2+' ';
+    }
+    ctx.fillText(line, xx, yy);
+  });
+  textBlock([G.storyLine < s.story.length-1 ? 'A · next' : 'A · continue'], 420, 14, '#f2c14e');
+  if (anyAction()){
+    SFX.collect();
+    if (G.storyLine < s.story.length-1) G.storyLine++;
+    else nextStep();
+  }
+}
+function drawGameover(){
+  ctx.fillStyle='rgba(10,5,20,.92)'; ctx.fillRect(0,0,W,H);
+  textBlock(['THE PATH FADES...'], 220, 40, '#e05555');
+  textBlock(['But dharma always offers another chance.'], 270, 16, '#fff');
+  textBlock(['A · retry chapter        S · main menu'], 350, 16, '#f2c14e');
+  if (pressed('KeyA')||pressed('Enter')||pointer.tapped){
+    loadLevel(level.id); G.mode='play';
+  }
+  if (pressed('KeyS')){ G.mode='title'; }
+}
+function drawEnding(){
+  drawBG('panchavati', G.t*8, G.t);
+  ctx.fillStyle='rgba(0,0,0,.45)'; ctx.fillRect(0,0,W,H);
+  textBlock(['RAAVAN HAS FALLEN'], 130, 34, '#f2c14e');
+  textBlock(['Sita is free. Lanka is quiet. The diyas are lit for the journey home —',
+             'the very first Diwali.',
+             '',
+             'You began as ' + CHARS[G.startChar].name + '.',
+             'But every path, every player, every telling of this tale',
+             'arrives at the same place:'], 190, 15, '#fff', 28);
+  textBlock(['THE STORY ENDS WITH RAM.'], 386, 26, '#f2c14e');
+  drawSprite('ram', W/2-24, 410, 4, false, Math.sin(G.t*4)>0);
+  textBlock(['Diyas collected: '+G.diyas+'    ·    A · play again'], 512, 14, '#fff');
+  if (anyAction()){ G.mode='select'; SFX.collect(); }
+}
+
+/* ---------------- Main loop ---------------- */
+let last = performance.now();
+function frame(now){
+  const dt = Math.min((now-last)/1000, .033); last = now;
+  G.t += dt;
+  if (pressed('KeyM')){ muted=!muted; }
+
+  if (G.mode==='play') updatePlay(dt);
+
+  ctx.clearRect(0,0,W,H);
+  if (G.mode==='title') drawTitle();
+  else if (G.mode==='select') drawSelect();
+  else if (G.mode==='story') drawStory();
+  else if (G.mode==='play') drawPlay();
+  else if (G.mode==='gameover') drawGameover();
+  else if (G.mode==='ending') drawEnding();
+
+  Object.assign(prevKeys, keys);
+  pointer.tapped = false;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* debug hook (harmless in production) */
+window.__DBG = {
+  get G(){return G}, get P(){return P}, get level(){return level},
+  loadLevel, startScript, nextStep
+};
+</script>
+</body>
+</html>
